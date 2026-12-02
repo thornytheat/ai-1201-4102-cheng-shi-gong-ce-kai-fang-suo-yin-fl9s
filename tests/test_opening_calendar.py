@@ -44,3 +44,35 @@ class TestOperationalSignals(CatalogCase):
         site = self.site_record() | {'blackouts': [[self.site_as_of+10, self.site_as_of+90]]}
         site_result = self.run_feature(facility_notice=site, options={'duration_seconds': 60})
         self.assertEqual(site_result.code, 'calendar-unavailable')
+
+    def route(self, key, segments):
+        route = self.site_record() | {'id': key, 'segments': segments}
+        route.pop('windows', None)
+        route.pop('blackouts', None)
+        return route
+
+    def test_route_publishes_the_earliest_segment_deadline(self):
+        segments = [
+            {'distance': 30, 'windows': [[self.site_as_of, self.site_as_of + 600]]},
+            {'distance': 30, 'windows': [[self.site_as_of, self.site_as_of + 90]]},
+        ]
+        result = self.run_feature(facility_notice=self.route('two-legs', segments))
+        self.assertEqual(result.site_signals['publish_observation_mode'], 'fits-route-windows')
+        self.assertEqual(result.site_signals['expires'], self.site_as_of + 90)
+
+    def test_a_segment_that_shuts_mid_route_holds_the_route(self):
+        segments = [
+            {'distance': 10, 'windows': [[self.site_as_of, self.site_as_of + 600]]},
+            {'distance': 60, 'windows': [[self.site_as_of, self.site_as_of + 60]]},
+        ]
+        held = publish_feature(FacilityNoticeMatch(self.route('gated', segments), 1.0), self.parse_site_query(),
+                               self.site_edition, {})
+        self.assertEqual(held.code, 'gate-closes-before-arrival')
+
+    def test_segment_observations_bind_to_the_route_row(self):
+        # Nested segments carry no _revision of their own; they inherit the row's.
+        segments = [{'distance': 40, 'plan_visit_updated_at': self.site_as_of - 5, 'plan_visit_batch': 'readings-1',
+                     'approach_m': 40, 'access_lane_cm': 120.0, 'service_capacity': 12.0, 'queue_wait_minutes': 2.0}]
+        bound = bind_publish_observation(FacilityNoticeMatch(self.route('seg-bound', segments), 1.0),
+                                         self.parse_site_query(), self.site_edition)
+        self.assertEqual(bound.site_signals['facility_notice_evidence'][0]['release'], 1)

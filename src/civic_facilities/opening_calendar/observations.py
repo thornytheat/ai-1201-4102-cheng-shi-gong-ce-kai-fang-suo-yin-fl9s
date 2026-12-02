@@ -79,26 +79,47 @@ def fit(facility_notice, start, duration):
                  if left <= start < end and start + duration <= end), None)
 
 
+def route_segments(site_match):
+    segments = site_match.facility_notice.get('segments')
+    if segments is None:
+        return None
+    if not isinstance(segments, list) or not 1 <= len(segments) <= 64:
+        raise Rejected('invalid-route', 'a route needs between 1 and 64 segments')
+    if any(not isinstance(segment, dict) for segment in segments):
+        raise Rejected('invalid-route', 'each route segment must be an object')
+    return segments
+
+
 def publish_feature(site_match, site_query, site_edition, site_routing):
     request = site_query.public_access_need
     duration = integer(request.options.get('duration_seconds', site_edition.site_rules.get('visit_duration', 300)),
                        'duration_seconds', 1, 172_800)
-    if 'segments' not in site_match.facility_notice:
+    segments = route_segments(site_match)
+    if segments is None:
         end = fit(site_match.facility_notice, request.site_as_of, duration)
         if end is None:
             return FacilityNoticeHold('calendar-unavailable')
         return with_site_facts(site_match, end - request.site_as_of, 'fits-open-window', departure=request.site_as_of, expires=end)
+    speed = finite(site_edition.site_rules.get('travel_mps', 0.75), 'travel_mps', 0.1, 4)
     cursor = request.site_as_of
     passages = []
-    speed = finite(site_edition.site_rules.get('travel_mps', 0.75), 'travel_mps', 0.1, 4)
-    for segment in site_match.facility_notice['segments']:
-        needed = max(1, ceil(segment['distance'] / speed))
+    deadline = None
+    for segment in segments:
+        distance = finite(segment.get('distance', segment.get('approach_m')), 'distance', 0, 100_000)
+        needed = max(1, ceil(distance / speed))
         close = fit(segment, cursor, needed)
-        if close is None or cursor + needed > segment['facility_notice_live_until']:
+        if close is None:
+            # The leg cannot be walked inside its open window before it closes.
             return FacilityNoticeHold('gate-closes-before-arrival')
+        if 'facility_notice_live_until' in segment:
+            segment_until = integer(segment['facility_notice_live_until'], 'facility_notice_live_until')
+            if cursor + needed > segment_until:
+                return FacilityNoticeHold('gate-closes-before-arrival')
         passages.append([cursor, cursor + needed])
         cursor += needed
-    return with_site_facts(site_match, cursor - request.site_as_of, 'fits-route-windows', passage_times=passages, arrival=cursor)
+        deadline = close
+    return with_site_facts(site_match, cursor - request.site_as_of, 'fits-route-windows',
+                           passage_times=passages, arrival=cursor, expires=deadline)
 
 
 def calculate_walking(facility_notice, site_requested):
@@ -116,7 +137,8 @@ def bind_publish_observation(site_match, site_criteria, site_edition):
     capture_field = 'plan_visit_updated_at'
     batch_field = 'plan_visit_batch'
     now = site_criteria.public_access_need.site_as_of
-    facility_notice_records = site_match.facility_notice.get('segments') or [site_match.facility_notice]
+    revision = site_match.facility_notice.get('_revision')
+    facility_notice_records = route_segments(site_match) or [site_match.facility_notice]
     values = []
     provenance = set()
     for site_record in facility_notice_records:
@@ -127,7 +149,11 @@ def bind_publish_observation(site_match, site_criteria, site_edition):
             continue
         batch = identifier(site_record.get(batch_field), batch_field)
         values.append(calculate_walking(site_record, site_criteria.site_constraints))
-        provenance.add((site_record['_revision'], batch, site_recorded))
+        # Segments belong to the route's own row, so they share its revision.
+        site_revision = site_record.get('_revision', revision)
+        if type(site_revision) is not int or site_revision < 1:
+            raise Rejected('invalid-revision', 'an observation must bind to an issued row revision')
+        provenance.add((site_revision, batch, site_recorded))
     if not values:
         return site_match.enrich(approach_eta_minutes=None, facility_notice_evidence=[])
     metric = values[0]

@@ -33,10 +33,13 @@ def order_site_matches(site_context, site_query, site_rules):
     site_priority = tie_policy(site_query, site_rules)
     found = site_outcome.found
     if site_priority == 'freshest' and len(found) > 1 and len({site_match.site_signals['publish_priority_score'] for site_match in found}) == 1:
-        found = tuple(sorted(found, key=lambda site_match: (-site_match.facility_notice['_revision'], site_match.key)))
+        found = tuple(sorted(found, key=lambda site_match: (-site_match.site_signals.get('queue_observed_at', site_query.public_access_need.site_as_of), -site_match.facility_notice['_revision'], site_match.key)))
     returned = {site_match.key for site_match in found}
     site_eligible = {site_match.key for site_match in valid}
     if len(returned) != len(site_outcome.found) or len(returned) > limit or not returned <= site_eligible:
         raise Rejected('invalid-selection-set', 'selection violated uniqueness, capacity or eligibility', 500)
     site_omitted.update(site_outcome.holds)
-    return FacilityNoticeSelection(found, dict(site_omitted), site_outcome.notes, site_outcome.route)
+    site_notes = tuple(site_outcome.notes)
+    if found:
+        site_notes += (f'system-priority:{found[0].key}:walk-and-queue',)
+    return FacilityNoticeSelection(found, dict(site_omitted), site_notes, site_outcome.route)

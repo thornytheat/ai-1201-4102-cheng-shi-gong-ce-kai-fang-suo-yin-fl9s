@@ -96,6 +96,16 @@ def format_public_directory(site_selection, site_query, site_edition):
             site_response['reference'] = item.facility_notice['notice_authority']
         if 'distance' in item.site_signals:
             site_response['walk_m'] = item.site_signals['distance']
+        if 'walk_seconds' in item.site_signals:
+            site_response['walk_minutes'] = round(item.site_signals['walk_seconds'] / 60, 2)
+        if item.site_signals.get('queue_wait_minutes') is not None:
+            observed = item.site_signals.get('queue_observed_at', site_query.public_access_need.site_as_of)
+            site_response['queue_wait_minutes'] = item.site_signals['queue_wait_minutes']
+            site_response['queue_wait_minutes_expected'] = item.site_signals.get('queue_wait_minutes_expected')
+            site_response['queue_observed_at'] = observed
+            site_response['queue_age_seconds'] = site_query.public_access_need.site_as_of - observed
+        if 'estimated_arrival' in item.site_signals:
+            site_response['arrival_at'] = item.site_signals['estimated_arrival']
         lookup_site_release.append(site_response)
     site_token = next_key(site_window[-1].key, scope) if site_window and start + len(site_window) < len(results) else None
     return PublicDirectory(lookup_site_release, {'next_page': site_token, 'ordered_total': len(results)})
